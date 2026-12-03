@@ -4,6 +4,7 @@ import VisionKit
 final class PinnedScreenshotController: NSWindowController, NSWindowDelegate {
     let image: CGImage
     let originalSize: CGSize
+    private(set) var shortcuts = ShortcutBindings()
     var onClose: (() -> Void)?
     init(image: CGImage, frame: CGRect, recognizer: PinnedTextRecognizing? = nil) {
         self.image = image
@@ -21,12 +22,15 @@ final class PinnedScreenshotController: NSWindowController, NSWindowDelegate {
         panel.hasShadow = true
         super.init(window: panel)
         panel.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(shortcutsDidChange(_:)),
+                                               name: ShortcutBindings.didChange, object: nil)
         let view = PinnedScreenshotView(image: image, recognizer: recognizer ?? PinnedTextRecognizer())
         view.onDestroy = { [weak self] in self?.close() }
         panel.contentView = view
         view.startRecognition()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func shortcutsDidChange(_ notification: Notification) { shortcuts = ShortcutBindings() }
     func copySelectedText() {
         guard let view = window?.contentView as? PinnedScreenshotView else { return }
         if view.selectedText.isEmpty { copyScreenshot(nil) } else { view.copySelectedText(nil) }
@@ -51,11 +55,11 @@ final class PinnedScreenshotWindow: NSPanel {
         super.sendEvent(event)
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           event.charactersIgnoringModifiers?.lowercased() == "c",
-           let controller = windowController as? PinnedScreenshotController {
-            controller.copySelectedText()
-            return true
+        // This panel can receive keystrokes while another application owns the main menu.
+        if let controller = windowController as? PinnedScreenshotController {
+            if controller.shortcuts.matches(.copy, event: event) { controller.copySelectedText(); return true }
+            if controller.shortcuts.matches(.save, event: event) { controller.saveScreenshot(nil); return true }
+            if controller.shortcuts.matches(.closeWindow, event: event) { controller.close(); return true }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -152,7 +156,9 @@ final class PinnedScreenshotView: NSView, ImageAnalysisOverlayViewDelegate, NSMe
         let menu = NSMenu(title: "锚定截图")
         menu.autoenablesItems = false
         if !selectedText.isEmpty {
-            let copy = NSMenuItem(title: "复制选中文字", action: #selector(copySelectedText(_:)), keyEquivalent: "c")
+            let shortcut = (window?.windowController as? PinnedScreenshotController)?.shortcuts[.copy]
+            let copy = NSMenuItem(title: "复制选中文字", action: #selector(copySelectedText(_:)), keyEquivalent: shortcut?.keyEquivalent ?? "")
+            copy.keyEquivalentModifierMask = shortcut?.modifiers ?? []
             copy.target = self
             menu.addItem(copy)
         }
@@ -167,7 +173,7 @@ final class PinnedScreenshotView: NSView, ImageAnalysisOverlayViewDelegate, NSMe
         menu.addItem(copyAll)
         let status: String?
         switch recognitionState {
-        case .recognizing: status = "正在识别文字…"
+        case .recognizing: status = "正在识别文字"
         case .empty: status = "未识别到文字"
         case .failed: status = "文字识别失败"
         default: status = nil

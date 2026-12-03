@@ -37,7 +37,7 @@ The in-place editor provides a selection border, floating toolbar, and color con
 2. Drag MacMark into Applications and open it. The app lives in the menu bar.
 3. Allow Screen Recording in System Settings when capturing for the first time, then quit and reopen the app.
 
-Starting with 0.2.1, choose “检查更新…” in the menu bar or allow Sparkle to check periodically. Install manually once when upgrading from 0.2.0 or earlier.
+Starting with 0.2.1, choose “检查更新” in the menu bar or allow Sparkle to check periodically. Install manually once when upgrading from 0.2.0 or earlier.
 
 macOS may show a security prompt for builds without Apple notarization. After verifying the source, allow the app in System Settings → Privacy & Security. See [INSTALL.txt](INSTALL.txt) for additional installation instructions (in Chinese).
 
@@ -56,8 +56,6 @@ Drag the selection's corners to resize it after capture. Double-click inside the
 
 Press `⌘⇧O` and select a region. Recognized text is copied to the clipboard. If recognition finds no text, fails, or is canceled, the previous clipboard contents are preserved.
 
-Screenshot and text extraction shortcuts can be configured separately in the menu bar. They must use different combinations.
-
 ### Use pinned images and history
 
 Drag an empty part of a pinned image to move it. Its context menu provides copy, save, scale, and opacity controls. On devices supporting Live Text, select text directly; alternatively, use Copy All Text (复制全部文字). The menu bar provides Hide All / Restore All Pinned Images (隐藏全部贴图 / 恢复全部贴图).
@@ -66,7 +64,11 @@ Open Recent Screenshots (最近截图) from the menu bar to copy, save, or conti
 
 ## Keyboard shortcuts
 
-| Action | Shortcut |
+Choose Settings (设置) from the menu bar, or press `⌘,` in a MacMark window. Click the shortcut beside an action, press the new keys, and choose Save (保存). You can clear individual bindings or restore their defaults. Existing capture and text extraction shortcuts carry over.
+
+Region capture, text extraction, recent screenshots, and pinned image visibility support system-wide shortcuts. Application commands apply within MacMark. Annotation tools also accept single letters while the canvas has focus.
+
+| Action | Default shortcut |
 | --- | --- |
 | Capture / extract text | `⌘⇧X` / `⌘⇧O`, customizable |
 | Arrow / line / freehand / rectangle | `A` / `L` / `P` / `R` |

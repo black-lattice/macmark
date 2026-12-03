@@ -4,6 +4,10 @@ import UniformTypeIdentifiers
 final class EditorController: NSWindowController, NSWindowDelegate {
     let canvas: CanvasView
     private let scroll = NSScrollView()
+    private let shortcutDefaults: UserDefaults
+    private var shortcuts: ShortcutBindings
+    private var shortcutButtons: [ShortcutAction: NSButton] = [:]
+    private let canvasHint = NSTextField(labelWithString: "")
     private var toolButtons: [MarkTool: NSButton] = [:]
     private var colorButtons: [NSButton] = []
     private let colorCaption = NSTextField(labelWithString: "颜色")
@@ -16,7 +20,9 @@ final class EditorController: NSWindowController, NSWindowDelegate {
     var onExport: ((CGImage, Data?) -> Void)?
     var onClose: (() -> Void)?
     var onPin: ((CGImage, CGSize, CGRect) -> Void)?
-    init(image: CGImage, size: CGSize, captureContext: CaptureEditingContext? = nil) {
+    init(image: CGImage, size: CGSize, captureContext: CaptureEditingContext? = nil, shortcutDefaults: UserDefaults = .standard) {
+        self.shortcutDefaults = shortcutDefaults
+        shortcuts = ShortcutBindings(defaults: shortcutDefaults)
         canvas = CanvasView(base: image, size: size)
         isCapture = captureContext != nil
         let available = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1200, height: 800)
@@ -30,7 +36,10 @@ final class EditorController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         if isCapture { canvas.tool = .select }
         buildUI(captureContext: captureContext)
-        canvas.onToolKey = { [weak self] tool in self?.choose(tool) }
+        refreshShortcutHints()
+        NotificationCenter.default.addObserver(self, selector: #selector(shortcutsDidChange(_:)),
+                                               name: ShortcutBindings.didChange, object: nil)
+        canvas.onShortcut = { [weak self] event in self?.handleCanvasShortcut(event) ?? false }
         canvas.onSelectionChange = { [weak self] in self?.captureToolbar?.selectionChanged(); self?.updateOptions() }
         if isCapture {
             canvas.onCancel = { [weak self] in self?.close() }
@@ -63,19 +72,15 @@ final class EditorController: NSWindowController, NSWindowDelegate {
             button.bezelStyle = .rounded
             button.setButtonType(.pushOnPushOff)
             button.identifier = NSUserInterfaceItemIdentifier(tool.rawValue)
-            button.toolTip = "\(tool.title)（\(tool.key.uppercased())）"
-            button.setAccessibilityLabel(button.toolTip)
+            button.setAccessibilityLabel(tool.title)
+            registerShortcutButton(button, for: .tool(tool))
             tools.addArrangedSubview(button)
             toolButtons[tool] = button
         }
         toolButtons[.arrow]?.state = .on
         tools.addArrangedSubview(NSView())
-        let undo = button("撤销", symbol: "arrow.uturn.backward", action: #selector(undoMark))
-        undo.toolTip = "撤销（⌘Z）"
-        tools.addArrangedSubview(undo)
-        let redo = button("重做", symbol: "arrow.uturn.forward", action: #selector(redoMark))
-        redo.toolTip = "重做（⇧⌘Z）"
-        tools.addArrangedSubview(redo)
+        tools.addArrangedSubview(button("撤销", symbol: "arrow.uturn.backward", action: #selector(undoMark), shortcut: .undo))
+        tools.addArrangedSubview(button("重做", symbol: "arrow.uturn.forward", action: #selector(redoMark), shortcut: .redo))
         let options = NSStackView()
         options.spacing = 6
         options.addArrangedSubview(colorCaption)
@@ -104,10 +109,10 @@ final class EditorController: NSWindowController, NSWindowDelegate {
         brushSizeSelector.isHidden = true
         options.addArrangedSubview(redactionModeSelector); options.addArrangedSubview(brushSizeSelector)
         options.addArrangedSubview(NSView())
-        options.addArrangedSubview(button("适应", symbol: "arrow.down.right.and.arrow.up.left", action: #selector(fit)))
-        options.addArrangedSubview(button("100%", symbol: nil, action: #selector(actualSize)))
-        options.addArrangedSubview(button("−", symbol: nil, action: #selector(zoomOut)))
-        options.addArrangedSubview(button("+", symbol: nil, action: #selector(zoomIn)))
+        options.addArrangedSubview(button("适应", symbol: "arrow.down.right.and.arrow.up.left", action: #selector(fit), shortcut: .fit))
+        options.addArrangedSubview(button("100%", symbol: nil, action: #selector(actualSize), shortcut: .actualSize))
+        options.addArrangedSubview(button("−", symbol: nil, action: #selector(zoomOut), shortcut: .zoomOut))
+        options.addArrangedSubview(button("+", symbol: nil, action: #selector(zoomIn), shortcut: .zoomIn))
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
@@ -116,16 +121,13 @@ final class EditorController: NSWindowController, NSWindowDelegate {
         scroll.documentView = canvas
         let footer = NSStackView()
         footer.spacing = 8
-        let hint = NSTextField(labelWithString: "Shift 约束方向 · V 选择后拖动 · Delete 删除")
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        footer.addArrangedSubview(hint)
+        canvasHint.font = .systemFont(ofSize: 11)
+        canvasHint.textColor = .secondaryLabelColor
+        footer.addArrangedSubview(canvasHint)
         footer.addArrangedSubview(NSView())
-        footer.addArrangedSubview(button("锚定截图", symbol: "pin", action: #selector(pinImage)))
-        footer.addArrangedSubview(button("保存 PNG", symbol: "square.and.arrow.down", action: #selector(saveImage)))
-        let copy = button("复制截图", symbol: "doc.on.doc", action: #selector(copyImage))
-        copy.keyEquivalent = "c"; copy.keyEquivalentModifierMask = .command
-        footer.addArrangedSubview(copy)
+        footer.addArrangedSubview(button("锚定截图", symbol: "pin", action: #selector(pinImage), shortcut: .pin))
+        footer.addArrangedSubview(button("保存 PNG", symbol: "square.and.arrow.down", action: #selector(saveImage), shortcut: .save))
+        footer.addArrangedSubview(button("复制截图", symbol: "doc.on.doc", action: #selector(copyImage), shortcut: .copy))
         let stack = NSStackView(views: [tools, options, scroll, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -148,12 +150,58 @@ final class EditorController: NSWindowController, NSWindowDelegate {
         footer.setContentHuggingPriority(.required, for: .vertical)
         content.layoutSubtreeIfNeeded()
     }
-    private func button(_ title: String, symbol: String?, action: Selector) -> NSButton {
+    private func button(_ title: String, symbol: String?, action: Selector, shortcut: ShortcutAction? = nil) -> NSButton {
         let b = NSButton(title: title, target: self, action: action)
         b.bezelStyle = .rounded
         if let symbol { b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title); b.imagePosition = .imageLeading }
         b.setAccessibilityLabel(title)
+        if let shortcut { registerShortcutButton(b, for: shortcut) }
         return b
+    }
+    func registerShortcutButton(_ button: NSButton, for action: ShortcutAction) {
+        shortcutButtons[action] = button
+    }
+    @objc private func shortcutsDidChange(_ notification: Notification) {
+        shortcuts = ShortcutBindings(defaults: shortcutDefaults)
+        refreshShortcutHints()
+    }
+    private func refreshShortcutHints() {
+        for (action, button) in shortcutButtons {
+            var hint = action.title
+            if let shortcut = shortcuts[action] { hint += "（\(shortcut.display)）" }
+            if isCapture, action == .copy { hint += "。也可双击选区完成，文字、序号、画笔及涂抹模式除外。" }
+            if action == .pin { hint += "。将截图固定在屏幕最前，右键可销毁。" }
+            button.toolTip = hint
+            button.setAccessibilityHelp(hint)
+        }
+        let toolHints = MarkTool.allCases.compactMap { tool in
+            shortcuts[.tool(tool)].map { "\($0.display) \(tool.title)" }
+        }
+        canvas.setAccessibilityHelp(toolHints.joined(separator: "，"))
+        var hints = ["Shift 约束方向"]
+        if let select = shortcuts[.tool(.select)] { hints.append("\(select.display) 选择后拖动") }
+        if let delete = shortcuts[.deleteMark] { hints.append("\(delete.display) 删除") }
+        canvasHint.stringValue = hints.joined(separator: " · ")
+    }
+    private func handleCanvasShortcut(_ event: NSEvent) -> Bool {
+        if let tool = MarkTool.allCases.first(where: { shortcuts.matches(.tool($0), event: event) }) {
+            choose(tool)
+        } else if shortcuts.matches(.deleteMark, event: event) {
+            deleteMark()
+        } else if shortcuts.matches(.pin, event: event) {
+            pinImage()
+        } else if !isCapture, shortcuts.matches(.fit, event: event) {
+            fit()
+        } else if !isCapture, shortcuts.matches(.actualSize, event: event) {
+            actualSize()
+        } else if !isCapture, shortcuts.matches(.zoomIn, event: event) {
+            zoomIn()
+        } else if !isCapture, shortcuts.matches(.zoomOut, event: event) {
+            zoomOut()
+        } else {
+            return false
+        }
+        return true
     }
     func choose(_ tool: MarkTool) {
         canvas.tool = tool

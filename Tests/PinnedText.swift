@@ -63,7 +63,7 @@ extension Tests {
             expect(condition(), message)
         }
         await waitUntil { source.requests.count == 1 }
-        expect(view.recognitionState == .recognizing && menu().item(withTitle: "正在识别文字…") != nil
+        expect(view.recognitionState == .recognizing && menu().item(withTitle: "正在识别文字") != nil
                && !menu().item(withTitle: "复制全部文字")!.isEnabled, "识别期间显示状态，暂不允许复制空文字")
         expect(view.hitTest(view.convert(CGPoint(x: 550, y: 200), to: view.superview)) === view,
                "文字识别不阻挡空白区域移动截图")

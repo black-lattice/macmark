@@ -45,46 +45,88 @@ extension Tests {
         active.unregister()
         expect(active.register(keys[2]), "录入结束后可恢复暂停的快捷键")
 
-        let settings = ShortcutSettingsController(shortcut: .defaultValue)
-        var applied: CaptureShortcut?
-        var closed = false
-        settings.onApply = { value in applied = value; return "测试占用：请选择其他组合。" }
-        settings.onClose = { closed = true }
-        let recorder = settings.recorder
-        recorder.beginRecording()
-        expect(settings.window?.firstResponder === recorder && recorder.isRecording, "快捷键录入按钮获得键盘焦点")
-        let saveKey = event(code: kVK_ANSI_S, flags: [.command], key: "s", window: settings.window)
-        expect(settings.window!.performKeyEquivalent(with: saveKey) && recorder.shortcut.keyEquivalent == "s" && applied == nil,
-               "录入组合键时拦截菜单快捷键")
-        recorder.beginRecording()
-        recorder.record(event(code: kVK_ANSI_S, flags: [], key: "s", window: settings.window))
-        expect(recorder.isRecording, "无效录入保持等待状态")
-        recorder.record(event(code: kVK_Escape, flags: [], key: "\u{1b}", window: settings.window))
-        expect(!recorder.isRecording && recorder.shortcut.keyEquivalent == "s", "Esc 取消录入并保留此前候选值")
-        recorder.beginRecording()
-        recorder.record(event(code: kVK_ANSI_S, flags: [.control, .option], key: "s", window: settings.window))
-        expect(recorder.shortcut == custom, "用户录入自定义快捷键")
         func descendants(_ parent: NSView) -> [NSView] { parent.subviews.flatMap { [$0] + descendants($0) } }
-        let buttons = descendants(settings.window!.contentView!).compactMap { $0 as? NSButton }
-        buttons.first { $0.title == "保存" }!.performClick(nil)
-        expect(applied == custom && !closed && settings.window!.isVisible, "保存失败时保留设置窗口供用户更换组合")
-        buttons.first { $0.title == "恢复默认" }!.performClick(nil)
-        expect(recorder.shortcut == .defaultValue && applied == custom, "恢复默认需保存后才生效")
-        settings.onApply = { value in value.save(to: defaults); return nil }
+        func button(_ title: String, in settings: ShortcutSettingsController) -> NSButton {
+            descendants(settings.window!.contentView!).compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == title || $0.title == title
+            }!
+        }
+        let settings = ShortcutSettingsController(bindings: ShortcutBindings(defaults: defaults))
+        var applied: ShortcutBindings?
+        var closed = false
+        var recordingChanges: [Bool] = []
+        settings.onApply = { value in applied = value; return "测试占用" }
+        settings.onClose = { closed = true }
+        settings.onRecordingChange = { recordingChanges.append($0) }
+        let capture = button("区域截图快捷键", in: settings)
+        let extract = button("提取文字快捷键", in: settings)
+        let save = button("保存", in: settings)
+        func record(_ button: NSButton, code: Int, flags: NSEvent.ModifierFlags, key: String) {
+            button.performClick(nil)
+            let keyDown = event(code: code, flags: flags, key: key, window: settings.window)
+            expect(settings.window!.performKeyEquivalent(with: keyDown), "快捷键录入拦截按键")
+        }
+
+        capture.performClick(nil)
+        expect(settings.window?.firstResponder === capture && recordingChanges == [true], "开始录入时暂停全局快捷键")
+        let saveKey = event(code: kVK_ANSI_S, flags: [.command], key: "s", window: settings.window)
+        expect(settings.window!.performKeyEquivalent(with: saveKey) && capture.title == "⌘S" && applied == nil,
+               "录入组合键时拦截菜单快捷键")
+        expect(recordingChanges == [true, false], "录入完成后立即恢复全局快捷键")
+        save.performClick(nil)
+        expect(applied == nil && settings.window!.isVisible, "窗口内有重复的组合键时阻止保存")
+        record(capture, code: kVK_ANSI_S, flags: [], key: "s")
+        expect(recordingChanges.last == true, "无效录入保持等待状态")
+        _ = settings.window!.performKeyEquivalent(with: event(code: kVK_Escape, flags: [], key: "\u{1b}", window: settings.window))
+        expect(recordingChanges.last == false && capture.title == "⌘S", "Esc 取消录入并保留此前候选值")
+        record(capture, code: kVK_ANSI_S, flags: [.control, .option], key: "s")
+        save.performClick(nil)
+        expect(applied?[.capture] == custom && !closed && settings.window!.isVisible, "全局快捷键被占用时保留设置窗口")
+        button("恢复区域截图默认快捷键", in: settings).performClick(nil)
+        expect(capture.title == CaptureShortcut.defaultValue.display && applied?[.capture] == custom, "恢复默认修改草稿")
+
+        record(capture, code: kVK_ANSI_O, flags: [.command, .shift], key: "o")
+        record(extract, code: kVK_ANSI_X, flags: [.command, .shift], key: "x")
+        button("清除提取文字快捷键", in: settings).performClick(nil)
+        expect(extract.title == "未设置", "可清除已设置的组合键")
+        button("恢复提取文字默认快捷键", in: settings).performClick(nil)
+        expect(extract.title == CaptureShortcut.textDefaultValue.display, "各功能恢复各自的默认快捷键")
+        record(extract, code: kVK_ANSI_X, flags: [.command, .shift], key: "x")
+
         let view = settings.window!.contentView!
         view.layoutSubtreeIfNeeded()
-        expect(buttons.allSatisfy { $0.bounds.width > 30 && $0.bounds.height > 15 && view.bounds.contains($0.convert($0.bounds, to: view)) }, "快捷键设置按钮完整显示")
+        let scroll = descendants(view).compactMap { $0 as? NSScrollView }.first!
+        let list = scroll.documentView!
+        expect(list.frame.height > scroll.contentSize.height, "所有功能可在设置列表滚动查看")
+        for action in ShortcutAction.allCases {
+            let item = button("\(action.title)快捷键", in: settings)
+            let frame = item.convert(item.bounds, to: list)
+            expect(item.bounds.width >= 85 && item.bounds.height >= 15 && list.bounds.contains(frame),
+                   "\(action.title)快捷键在列表内完整显示")
+        }
         if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/shortcut-settings-preview.png"))
         }
-        buttons.first { $0.title == "保存" }!.performClick(nil)
-        expect(closed && CaptureShortcut.load(from: defaults) == .defaultValue, "成功保存默认快捷键后关闭设置")
-        let cancelled = ShortcutSettingsController(shortcut: custom)
+        settings.onApply = { value in value.save(to: defaults); return nil }
+        save.performClick(nil)
+        let restored = ShortcutBindings(defaults: defaults)
+        expect(closed && restored[.capture] == .textDefaultValue && restored[.extractText] == .defaultValue,
+               "交换两项快捷键后一起保存，重新读取仍生效")
+
+        let cancelled = ShortcutSettingsController(bindings: restored)
         var cancelledApplied = false
+        var stillRecording = false
         cancelled.onApply = { _ in cancelledApplied = true; return nil }
-        cancelled.recorder.setShortcut(.defaultValue)
-        descendants(cancelled.window!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "取消" }!.performClick(nil)
-        expect(!cancelledApplied, "取消设置不应用候选快捷键")
+        cancelled.onRecordingChange = { stillRecording = $0 }
+        let cancelCapture = button("区域截图快捷键", in: cancelled)
+        cancelCapture.performClick(nil)
+        cancelled.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: cancelled.window))
+        expect(!stillRecording && cancelCapture.title == CaptureShortcut.textDefaultValue.display, "离开设置窗口结束录入并恢复全局快捷键")
+        button("清除区域截图快捷键", in: cancelled).performClick(nil)
+        cancelCapture.performClick(nil)
+        button("取消", in: cancelled).performClick(nil)
+        expect(!stillRecording && !cancelledApplied && ShortcutBindings(defaults: defaults)[.capture] == .textDefaultValue,
+               "关闭时恢复全局快捷键并丢弃草稿")
     }
 }

@@ -22,8 +22,16 @@ extension PinnedScreenshotController {
             item.target = self; item.tag = tag; targetMenu.addItem(item)
             return item
         }
-        add("复制图片", #selector(copyScreenshot(_:)), to: menu)
-        add("保存 PNG…", #selector(saveScreenshot(_:)), to: menu)
+        let copy = add("复制图片", #selector(copyScreenshot(_:)), to: menu)
+        if (window?.contentView as? PinnedScreenshotView)?.selectedText.isEmpty == true, let shortcut = shortcuts[.copy] {
+            copy.keyEquivalent = shortcut.keyEquivalent
+            copy.keyEquivalentModifierMask = shortcut.modifiers
+        }
+        let save = add("保存 PNG", #selector(saveScreenshot(_:)), to: menu)
+        if let shortcut = shortcuts[.save] {
+            save.keyEquivalent = shortcut.keyEquivalent
+            save.keyEquivalentModifierMask = shortcut.modifiers
+        }
         let scale = NSMenu(title: "缩放")
         for percentage in [25, 50, 75, 100, 150, 200] {
             let item = add("\(percentage)%", #selector(changeScale(_:)), tag: percentage, to: scale)

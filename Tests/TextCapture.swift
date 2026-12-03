@@ -65,10 +65,5 @@ extension Tests {
         expect(CaptureShortcut.load(from: defaults) == .defaultValue
                && CaptureShortcut.load(from: defaults, key: CaptureShortcut.textStorageKey, fallback: .textDefaultValue) == .textDefaultValue,
                "截图和 OCR 快捷键独立保存、恢复")
-        let settings = ShortcutSettingsController(shortcut: .defaultValue, purpose: "提取文字", defaultShortcut: .textDefaultValue)
-        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-        descendants(settings.window!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "恢复默认" }!.performClick(nil)
-        expect(settings.recorder.shortcut == .textDefaultValue, "OCR 设置恢复自己的默认快捷键")
-        settings.close()
     }
 }

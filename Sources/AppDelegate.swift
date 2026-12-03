@@ -3,59 +3,48 @@ import ServiceManagement
 import Sparkle
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private var updater: SPUStandardUpdaterController?
-    private var updateItem: NSMenuItem?
     private var statusItem: NSStatusItem!
-    private var shortcut: HotKey?
-    private var textShortcut: HotKey?
-    private var textCaptureShortcut = CaptureShortcut.load(key: CaptureShortcut.textStorageKey, fallback: .textDefaultValue)
-    private var textCaptureItem: NSMenuItem!
-    private var pinnedVisibilityItem: NSMenuItem!
+    private let shortcutDefaults: UserDefaults
+    private var bindings: ShortcutBindings
+    private var unavailableGlobalShortcuts: Set<ShortcutAction> = []
+    private var menuItems: [ShortcutAction: [NSMenuItem]] = [:]
+    private lazy var globalShortcuts = GlobalShortcuts { [weak self] action in
+        switch action {
+        case .capture: self?.takeScreenshot()
+        case .extractText: self?.takeTextScreenshot()
+        case .history: self?.showHistory()
+        case .togglePins: self?.togglePinnedVisibility()
+        default: break
+        }
+    }
     private var isTextCapture = false
     private let textCapture = TextCaptureController()
     private let screenshotHistory = ScreenshotHistory()
     private var historyWindow: HistoryWindowController?
-    private var captureShortcut = CaptureShortcut.load()
-    private var captureItem: NSMenuItem!
     private var shortcutSettings: ShortcutSettingsController?
     private let capture = CaptureCoordinator()
     private var editors: [EditorController] = []
     private let pinnedScreenshots = PinnedScreenshotManager()
-    private var loginItem: NSMenuItem!
+    init(shortcutDefaults: UserDefaults = .standard) {
+        self.shortcutDefaults = shortcutDefaults
+        bindings = ShortcutBindings(defaults: shortcutDefaults)
+        super.init()
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
             .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
             existing.activate(options: []); NSApp.terminate(nil); return
         }
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self)
+        }
         createMainMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "轻截 MacMark")
-        let menu = NSMenu()
-        menu.delegate = self
-        captureItem = add("区域截图", action: #selector(takeScreenshot), to: menu)
-        add("截图快捷键…", action: #selector(configureShortcut), to: menu)
-        textCaptureItem = add("提取文字", action: #selector(takeTextScreenshot), to: menu)
-        add("文字提取快捷键…", action: #selector(configureTextShortcut), to: menu)
-        add("最近截图…", action: #selector(showHistory), to: menu)
-        pinnedVisibilityItem = add("隐藏全部贴图", action: #selector(togglePinnedVisibility), to: menu)
+        statusItem.menu = makeStatusMenu()
         updateShortcutDisplay()
-        add("打开图片…", action: #selector(openImage), to: menu)
-        menu.addItem(.separator())
-        loginItem = add("登录时启动", action: #selector(toggleLogin), to: menu)
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        add("屏幕录制权限…", action: #selector(openPermissions), to: menu)
-        add("使用说明", action: #selector(showHelp), to: menu)
-        if Bundle.main.bundleURL.pathExtension == "app" {
-            let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self)
-            updater = controller
-            let check = menu.addItem(withTitle: "检查更新…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
-            check.target = controller
-            updateItem = check
-        }
-        menu.addItem(.separator())
-        add("退出轻截", action: #selector(quit), to: menu, key: "q")
-        statusItem.menu = menu
         capture.onCapture = { [weak self] image, size, context in
             guard let self else { return }
             if self.isTextCapture {
@@ -65,100 +54,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         capture.onError = { [weak self] message in self?.alert(message) }
         capture.prepare()
-        shortcut = HotKey { [weak self] in self?.takeScreenshot() }
-        if shortcut?.register(captureShortcut) != true { showShortcutError() }
-        textShortcut = HotKey { [weak self] in self?.takeTextScreenshot() }
-        if textShortcut?.register(textCaptureShortcut) != true { alert("文字提取快捷键注册失败，请在菜单栏更换快捷键。") }
+        restoreGlobalShortcuts()
         if !UserDefaults.standard.bool(forKey: "didShowWelcome") {
             UserDefaults.standard.set(true, forKey: "didShowWelcome")
             showHelp()
         }
     }
-    private func createMainMenu() {
+    func makeStatusMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.delegate = self
+        add(.capture, action: #selector(takeScreenshot), to: menu)
+        add(.extractText, action: #selector(takeTextScreenshot), to: menu)
+        add(.history, action: #selector(showHistory), to: menu)
+        add(.togglePins, action: #selector(togglePinnedVisibility), to: menu)
+        add(.openImage, action: #selector(openImage), to: menu)
+        menu.addItem(.separator())
+        addPreferences(to: menu)
+        return menu
+    }
+    func createMainMenu() {
         let root = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "轻截")
-        add("截图快捷键…", action: #selector(configureShortcut), to: appMenu)
-        add("文字提取快捷键…", action: #selector(configureTextShortcut), to: appMenu)
-        add("退出轻截", action: #selector(quit), to: appMenu, key: "q")
+        appMenu.delegate = self
+        addPreferences(to: appMenu)
         appItem.submenu = appMenu; root.addItem(appItem)
         let fileItem = NSMenuItem(title: "文件", action: nil, keyEquivalent: "")
         let fileMenu = NSMenu(title: "文件")
-        add("打开图片…", action: #selector(openImage), to: fileMenu, key: "o")
-        add("保存 PNG…", action: #selector(saveCurrent), to: fileMenu, key: "s")
-        add("关闭窗口", action: #selector(closeCurrent), to: fileMenu, key: "w")
+        add(.openImage, action: #selector(openImage), to: fileMenu)
+        add(.save, action: #selector(saveCurrent), to: fileMenu)
+        add(.closeWindow, action: #selector(closeCurrent), to: fileMenu)
         fileItem.submenu = fileMenu; root.addItem(fileItem)
         let editItem = NSMenuItem(title: "编辑", action: nil, keyEquivalent: "")
         let editMenu = NSMenu(title: "编辑")
-        add("撤销", action: #selector(undoCurrent), to: editMenu, key: "z")
-        add("重做", action: #selector(redoCurrent), to: editMenu, key: "z", modifiers: [.command, .shift])
+        add(.undo, action: #selector(undoCurrent), to: editMenu)
+        add(.redo, action: #selector(redoCurrent), to: editMenu)
         editMenu.addItem(.separator())
-        editMenu.addItem(NSMenuItem(title: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
-        add("复制", action: #selector(copyCurrent), to: editMenu, key: "c")
-        editMenu.addItem(NSMenuItem(title: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
-        editMenu.addItem(NSMenuItem(title: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        add(.cut, action: #selector(NSText.cut(_:)), to: editMenu).target = nil
+        add(.copy, action: #selector(copyCurrent), to: editMenu)
+        add(.paste, action: #selector(NSText.paste(_:)), to: editMenu).target = nil
+        add(.selectAll, action: #selector(NSText.selectAll(_:)), to: editMenu).target = nil
         editItem.submenu = editMenu; root.addItem(editItem)
         NSApp.mainMenu = root
     }
-    @discardableResult private func add(_ title: String, action: Selector, to menu: NSMenu,
-                                       key: String = "", modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        item.target = self; item.keyEquivalentModifierMask = modifiers
-        menu.addItem(item)
+    private func addPreferences(to menu: NSMenu) {
+        add(.settings, action: #selector(showShortcutSettings), to: menu)
+        add(.toggleLogin, action: #selector(toggleLogin), to: menu)
+        add(.permissions, action: #selector(openPermissions), to: menu)
+        add(.help, action: #selector(showHelp), to: menu)
+        if let updater {
+            add(.checkUpdates, action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), to: menu).target = updater
+        }
+        menu.addItem(.separator())
+        add(.quit, action: #selector(quit), to: menu)
+    }
+    @discardableResult private func add(_ command: ShortcutAction, action: Selector, to menu: NSMenu) -> NSMenuItem {
+        let item = menu.addItem(withTitle: command.title, action: action, keyEquivalent: "")
+        item.target = self
+        setShortcut(bindings[command], on: item)
+        menuItems[command, default: []].append(item)
         return item
     }
     private var current: EditorController? { editors.first { $0.window === NSApp.keyWindow } }
     @objc private func takeScreenshot() { startCapture(textOnly: false) }
     @objc private func takeTextScreenshot() { startCapture(textOnly: true) }
     private func startCapture(textOnly: Bool) {
-        if let shortcutSettings { shortcutSettings.window?.makeKeyAndOrderFront(nil); return }
         guard !capture.busy else { return }
         textCapture.cancel(); isTextCapture = textOnly
         capture.start()
     }
     private func updateShortcutDisplay() {
-        statusItem.button?.toolTip = "轻截 · \(captureShortcut.display) 截图"
-        captureItem.keyEquivalent = captureShortcut.keyEquivalent
-        captureItem.keyEquivalentModifierMask = captureShortcut.modifiers
-        textCaptureItem.keyEquivalent = textCaptureShortcut.keyEquivalent
-        textCaptureItem.keyEquivalentModifierMask = textCaptureShortcut.modifiers
+        statusItem?.button?.toolTip = bindings[.capture].map { "轻截 · \($0.display) 截图" } ?? "轻截 MacMark"
+        for (action, items) in menuItems {
+            for item in items { setShortcut(bindings[action], on: item) }
+        }
     }
-    private func showShortcutError() {
-        alert("\(captureShortcut.display) 快捷键注册失败，可能被其他应用占用。可在菜单栏「截图快捷键…」中更换，或使用「区域截图」。")
+    private func setShortcut(_ shortcut: CaptureShortcut?, on item: NSMenuItem) {
+        item.keyEquivalent = shortcut?.keyEquivalent ?? ""
+        item.keyEquivalentModifierMask = shortcut?.modifiers ?? []
     }
-    @objc private func configureShortcut() { showShortcutSettings(textOnly: false) }
-    @objc private func configureTextShortcut() { showShortcutSettings(textOnly: true) }
-    private func showShortcutSettings(textOnly: Bool) {
+    private func restoreGlobalShortcuts() {
+        let unavailable = globalShortcuts.register(bindings, allowPartial: true)
+        let newlyUnavailable = unavailable.filter { !unavailableGlobalShortcuts.contains($0) }
+        unavailableGlobalShortcuts = Set(unavailable)
+        if !newlyUnavailable.isEmpty {
+            let names = newlyUnavailable.map(\.title).joined(separator: "、")
+            alert("「\(names)」的全局快捷键被占用或无法注册。请在菜单栏的「设置」中更换组合。")
+        }
+    }
+    @objc private func showShortcutSettings() {
         if let shortcutSettings {
             shortcutSettings.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        // The old global shortcut must be released so its keys can be recorded too.
-        shortcut?.unregister(); textShortcut?.unregister()
-        let settings = ShortcutSettingsController(shortcut: textOnly ? textCaptureShortcut : captureShortcut,
-            purpose: textOnly ? "提取文字" : "区域截图", defaultShortcut: textOnly ? .textDefaultValue : .defaultValue)
+        let settings = ShortcutSettingsController(bindings: bindings)
         shortcutSettings = settings
-        settings.onApply = { [weak self] value in
-            guard let self else { return "无法保存快捷键，请重新打开设置。" }
-            if let title = value.conflictingMenuTitle(in: NSApp.mainMenu) {
-                return "该组合键已用于「\(title)」，请选择其他组合。"
+        settings.onRecordingChange = { [weak self] recording in
+            guard let self else { return }
+            if recording { self.globalShortcuts.unregisterAll() }
+            else { self.restoreGlobalShortcuts() }
+        }
+        settings.onApply = { [weak self] draft in
+            guard let self else { return "请重新打开设置。" }
+            if let error = draft.conflictMessage() { return error }
+            let managedItems = Set(self.menuItems.values.joined())
+            for action in ShortcutAction.allCases where draft[action] != self.bindings[action] {
+                if let title = draft[action]?.conflictingMenuTitle(in: NSApp.mainMenu, excluding: managedItems) {
+                    return "该快捷键已用于「\(title)」，请更换组合。"
+                }
             }
-            let other = textOnly ? self.captureShortcut : self.textCaptureShortcut
-            guard value.keyCode != other.keyCode || value.modifiers != other.modifiers else { return "截图与文字提取不能使用相同快捷键。" }
-            let hotKey = textOnly ? self.textShortcut : self.shortcut
-            guard hotKey?.register(value) == true else { return "快捷键被占用或无法注册，请选择其他组合。" }
-            if textOnly { self.textCaptureShortcut = value } else { self.captureShortcut = value }
-            value.save(key: textOnly ? CaptureShortcut.textStorageKey : CaptureShortcut.storageKey)
+            if let failed = self.globalShortcuts.register(draft).first {
+                return "「\(failed.title)」的全局快捷键被占用或无法注册，请更换组合。"
+            }
+            self.unavailableGlobalShortcuts.removeAll()
+            draft.save(to: self.shortcutDefaults)
+            self.bindings = draft
             self.updateShortcutDisplay()
+            NotificationCenter.default.post(name: ShortcutBindings.didChange, object: nil)
             return nil
         }
-        settings.onClose = { [weak self] in
-            guard let self else { return }
-            self.shortcutSettings = nil
-            if self.shortcut?.register(self.captureShortcut) != true { self.showShortcutError() }
-            if self.textShortcut?.register(self.textCaptureShortcut) != true { self.alert("文字提取快捷键注册失败，请更换快捷键。") }
-        }
+        settings.onClose = { [weak self] in self?.shortcutSettings = nil }
     }
     @objc private func saveCurrent() {
         if let pinned = NSApp.keyWindow?.windowController as? PinnedScreenshotController { pinned.saveScreenshot(nil) }
@@ -220,14 +236,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func togglePinnedVisibility() { pinnedScreenshots.toggleVisibility() }
     func menuNeedsUpdate(_ menu: NSMenu) {
-        pinnedVisibilityItem.title = pinnedScreenshots.isHidden ? "恢复全部贴图" : "隐藏全部贴图"
-        pinnedVisibilityItem.isEnabled = !pinnedScreenshots.screenshots.isEmpty
+        for item in menuItems[.togglePins] ?? [] {
+            item.title = pinnedScreenshots.isHidden ? "恢复全部贴图" : "隐藏全部贴图"
+        }
+        for item in menuItems[.toggleLogin] ?? [] {
+            item.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        }
+    }
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(togglePinnedVisibility) { return !pinnedScreenshots.screenshots.isEmpty }
+        return true
     }
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
             else { try SMAppService.mainApp.register() }
-            loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
             if SMAppService.mainApp.status == .requiresApproval { alert("请在系统设置 → 通用 → 登录项中允许轻截。") }
         } catch { alert("修改登录启动失败：\(error.localizedDescription)") }
     }
@@ -235,7 +258,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
     }
     @objc private func showHelp() {
-        alert("轻截已在菜单栏待命。按 \(captureShortcut.display) 或点击菜单栏「区域截图」，拖动框选，松开后直接在原位置标注，工具栏显示在选区旁，可拖动空白处移动。Esc 或右键取消。菜单栏「截图快捷键…」可自定义组合键。\n\n工具：A 箭头、L 直线、P 画笔、R 方框、T 文字、N 序号、V 选择。按住 Shift 画横线、竖线或正方形。选择后可拖动标注，Delete 删除，⌘Z 撤销。\n\n⌘C 复制，⌘S 保存 PNG；成功后结束本次截图。打开本地图片仍使用独立编辑器。按 \(textCaptureShortcut.display) 框选后直接复制文字。贴图右键可缩放、调整不透明度、复制和保存；菜单栏可隐藏或恢复全部贴图。\n\n「最近截图」默认在本机保留最近 20 张已复制、保存或锚定的图片，可关闭记录或清空。图片只在本地处理。首次截图需要屏幕录制权限。")
+        func command(_ action: ShortcutAction) -> String {
+            "「\(action.title)」" + (bindings[action].map { "（\($0.display)）" } ?? "")
+        }
+        alert("""
+        选择\(command(.capture))，悬停点击窗口或拖动框选区域。松开后可在选区旁的工具栏添加标注。按住 Shift 可画横线、竖线或正方形，按 Esc 或右键取消。
+
+        \(command(.copy))或\(command(.save))可完成截图，也可将截图锚定在屏幕上。\(command(.extractText))会将选区内的文字复制到剪贴板。贴图右键菜单可缩放、调整不透明度、复制和保存。
+
+        「最近截图」默认在本机保留最近 20 张已复制、保存或锚定的图片，可关闭记录或清空。首次截图需要屏幕录制权限。
+
+        打开菜单栏的「设置」，可查看和修改各项快捷键。
+        """)
     }
     private func alert(_ message: String) {
         NSApp.activate(ignoringOtherApps: true)
@@ -247,16 +281,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 extension AppDelegate: SPUStandardUserDriverDelegate {
+    private func setUpdateTitle(_ title: String) {
+        for item in menuItems[.checkUpdates] ?? [] { item.title = title }
+    }
+
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 
     nonisolated func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
         if !state.userInitiated {
-            let title = "更新到 " + update.displayVersionString + "…"
-            DispatchQueue.main.async { self.updateItem?.title = title }
+            let title = "更新到 " + update.displayVersionString
+            DispatchQueue.main.async { self.setUpdateTitle(title) }
         }
     }
 
     nonisolated func standardUserDriverWillFinishUpdateSession() {
-        DispatchQueue.main.async { self.updateItem?.title = "检查更新…" }
+        DispatchQueue.main.async { self.setUpdateTitle(ShortcutAction.checkUpdates.title) }
     }
 }

@@ -26,7 +26,7 @@ final class CanvasView: NSView {
     private var tracking: NSTrackingArea?
     private let history = UndoManager()
     private var redactions: RedactionRenderer
-    var onToolKey: ((MarkTool) -> Void)?
+    var onShortcut: ((NSEvent) -> Bool)?
     var onCancel: (() -> Void)?
     var onConfirmCapture: (() -> Void)?
     var onSelectionChange: (() -> Void)?
@@ -44,7 +44,7 @@ final class CanvasView: NSView {
         super.init(frame: CGRect(origin: .zero, size: size))
         clipsToBounds = true
         brushPreview.frame = bounds; brushPreview.autoresizingMask = [.width, .height]; addSubview(brushPreview)
-        setAccessibilityLabel("截图标注画布。A 箭头，L 直线，P 画笔，R 方框，T 文字，N 序号，B 高斯模糊，M 马赛克，V 选择。")
+        setAccessibilityLabel("截图标注画布")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     private var defaultCursor: NSCursor {
@@ -207,14 +207,17 @@ final class CanvasView: NSView {
         updateCursor(at: event.locationInWindow)
         needsDisplay = true; onSelectionChange?()
     }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, onShortcut?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 51 || event.keyCode == 117 { deleteSelected(); return }
+        guard window?.firstResponder === self else { super.keyDown(with: event); return }
         if event.keyCode == 53 {
             if let onCancel { onCancel() } else { selectedID = nil; needsDisplay = true }
             return
         }
-        if !event.modifierFlags.contains(.command), let key = event.charactersIgnoringModifiers?.lowercased(),
-           let next = MarkTool.allCases.first(where: { $0.key == key }) { onToolKey?(next); return }
+        if onShortcut?(event) == true { return }
         super.keyDown(with: event)
     }
     override func rightMouseDown(with event: NSEvent) {

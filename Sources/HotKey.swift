@@ -7,7 +7,7 @@ final class HotKey {
     private static var nextID: UInt32 = 0
     private let id: UInt32
     private(set) var registeredShortcut: CaptureShortcut?
-    let action: () -> Void
+    var action: () -> Void
     init(action: @escaping () -> Void) {
         self.action = action
         Self.nextID += 1; id = Self.nextID
@@ -48,4 +48,42 @@ final class HotKey {
         unregister()
         if let handler { RemoveEventHandler(handler) }
     }
+}
+
+/// Hold existing Carbon registrations until every new combination is available.
+final class GlobalShortcuts {
+    private var registered: [ShortcutAction: HotKey] = [:]
+    private let perform: (ShortcutAction) -> Void
+
+    init(perform: @escaping (ShortcutAction) -> Void) {
+        self.perform = perform
+    }
+
+    func register(_ bindings: ShortcutBindings, allowPartial: Bool = false) -> [ShortcutAction] {
+        var next: [ShortcutAction: HotKey] = [:]
+        var failed: [ShortcutAction] = []
+        for action in ShortcutAction.allCases where action.isGlobal {
+            guard let value = bindings[action] else { continue }
+            // A swap can reuse the same physical registration even if its action changes.
+            if let existing = registered.values.first(where: {
+                $0.registeredShortcut?.keyCode == value.keyCode && $0.registeredShortcut?.modifiers == value.modifiers
+            }) {
+                next[action] = existing
+                continue
+            }
+            let hotKey = HotKey {}
+            if hotKey.register(value) { next[action] = hotKey }
+            else {
+                failed.append(action)
+                if !allowPartial { return failed }
+            }
+        }
+        for (action, hotKey) in next {
+            hotKey.action = { [perform] in perform(action) }
+        }
+        registered = next
+        return failed
+    }
+
+    func unregisterAll() { registered.removeAll() }
 }

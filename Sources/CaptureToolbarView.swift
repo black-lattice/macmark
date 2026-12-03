@@ -25,24 +25,25 @@ final class CaptureToolbarView: NSView {
         for tool in [MarkTool.rectangle, .line, .arrow, .pen, .text, .counter, .blur, .mosaic, .select] {
             let button = CaptureIconButton.make(tool.title, icon: .forTool(tool), target: self, action: #selector(toolClicked(_:)), toggle: true)
             button.identifier = NSUserInterfaceItemIdentifier(tool.rawValue)
-            button.toolTip = "\(tool.title)（\(tool.key.uppercased())）"
+            controller.registerShortcutButton(button, for: .tool(tool))
             place(button, at: &x)
             tools[tool] = button
         }
         divider(at: &x)
         let undo = CaptureIconButton.make("撤销", icon: .undo, target: controller, action: #selector(EditorController.undoMark))
-        undo.toolTip = "撤销（⌘Z）"; place(undo, at: &x)
+        controller.registerShortcutButton(undo, for: .undo); place(undo, at: &x)
         let redo = CaptureIconButton.make("重做", icon: .redo, target: controller, action: #selector(EditorController.redoMark))
-        redo.toolTip = "重做（⇧⌘Z）"; place(redo, at: &x)
+        controller.registerShortcutButton(redo, for: .redo); place(redo, at: &x)
         divider(at: &x)
         place(CaptureIconButton.make("取消", icon: .cancel, target: self, action: #selector(cancelCapture)), at: &x)
         let pin = CaptureIconButton.make("锚定截图", icon: .pin, target: controller, action: #selector(EditorController.pinImage))
-        pin.toolTip = "将截图锚定在屏幕最前，右键可销毁"
+        controller.registerShortcutButton(pin, for: .pin)
         place(pin, at: &x)
-        place(CaptureIconButton.make("保存 PNG", icon: .save, target: controller, action: #selector(EditorController.saveImage)), at: &x)
+        let save = CaptureIconButton.make("保存 PNG", icon: .save, target: controller, action: #selector(EditorController.saveImage))
+        controller.registerShortcutButton(save, for: .save)
+        place(save, at: &x)
         let copy = CaptureIconButton.make("复制截图", icon: .copy, target: controller, action: #selector(EditorController.copyImage))
-        copy.toolTip = "复制截图并完成（⌘C，或双击选区；文字、序号、画笔及涂抹模式除外）"
-        copy.keyEquivalent = "c"; copy.keyEquivalentModifierMask = .command
+        controller.registerShortcutButton(copy, for: .copy)
         place(copy, at: &x)
         barWidth = x + 4
         selectTool(canvas.tool)

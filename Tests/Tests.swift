@@ -11,6 +11,9 @@ enum Tests {
     @MainActor static func main() throws {
         _ = NSApplication.shared
         try shortcuts()
+        shortcutBindings()
+        globalShortcutRegistration()
+        shortcutMenus()
         let reversed = Geometry.rect(from: CGPoint(x: 90, y: 80), to: CGPoint(x: 10, y: 20))
         expect(reversed == CGRect(x: 10, y: 20, width: 80, height: 60), "反向拖动选区")
         let crop = Geometry.cropRect(selection: reversed, screenSize: CGSize(width: 100, height: 100),
@@ -34,6 +37,7 @@ enum Tests {
         ctx.setFillColor(NSColor.white.cgColor); ctx.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
         ctx.setFillColor(NSColor.green.cgColor); ctx.fill(CGRect(x: 0, y: 160, width: 40, height: 40))
         let base = ctx.makeImage()!
+        editorShortcuts(base: base)
         try windowSelection(base: base)
         try captureResizeStability()
         try capturePreparationWithRunLoop(base: base)

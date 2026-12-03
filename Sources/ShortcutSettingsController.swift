@@ -1,155 +1,239 @@
 import AppKit
+import Carbon
 
 final class ShortcutSettingsController: NSWindowController, NSWindowDelegate {
-    let recorder: ShortcutRecorder
-    private let defaultShortcut: CaptureShortcut
-    private let purpose: String
-    private let message = NSTextField(wrappingLabelWithString: "组合键需包含 ⌘、⌥ 或 ⌃；也可单独使用 F1–F20。")
-    private var eventMonitor: Any?
-    var onApply: ((CaptureShortcut) -> String?)?
+    var onApply: ((ShortcutBindings) -> String?)?
     var onClose: (() -> Void)?
-    init(shortcut: CaptureShortcut, purpose: String = "区域截图", defaultShortcut: CaptureShortcut = .defaultValue) {
-        self.purpose = purpose; self.defaultShortcut = defaultShortcut
-        recorder = ShortcutRecorder(shortcut: shortcut)
-        recorder.setAccessibilityLabel("\(purpose)快捷键，点击后按下新的组合键")
-        let window = ShortcutSettingsWindow(contentRect: CGRect(x: 0, y: 0, width: 460, height: 240),
-                                            styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "\(purpose)快捷键"
-        window.isReleasedWhenClosed = false
+    var onRecordingChange: ((Bool) -> Void)?
+
+    private var draft: ShortcutBindings
+    private var recording: ShortcutAction?
+    private var eventMonitor: Any?
+    private let actions = ShortcutAction.allCases
+    private let message = NSTextField(wrappingLabelWithString: "")
+    private let hint = "点击快捷键即可录入，修改后点击「保存」。"
+    private struct Controls {
+        let record: NSButton
+        let clear: NSButton
+        let reset: NSButton
+    }
+    private var controls: [ShortcutAction: Controls] = [:]
+
+    init(bindings: ShortcutBindings) {
+        draft = bindings
+        let window = ShortcutSettingsWindow(contentRect: CGRect(x: 0, y: 0, width: 530, height: 520),
+                                            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = "MacMark 设置"
         window.contentView = ShortcutSettingsBackgroundView()
+        window.contentMinSize = CGSize(width: 500, height: 310)
+        window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
-        window.recorder = recorder
         buildUI()
-        recorder.onMessage = { [weak self] text, error in
-            self?.message.stringValue = text
-            self?.message.textColor = error ? .systemRed : .secondaryLabelColor
-        }
-        // Consume recorded combinations before they reach menu commands such as ⌘Q or ⌘S.
+        // Capture the combination before an application menu can handle it.
+        window.handleRecording = { [weak self] event in self?.handle(event) ?? false }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
-            guard let self, event.window === self.window, self.recorder.isRecording else { return event }
-            if event.type == .flagsChanged { self.recorder.updateModifiers(event.modifierFlags); return event }
-            self.recorder.record(event)
+            guard let self, event.window === self.window, self.handle(event) else { return event }
             return nil
         }
         window.center()
         window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(recorder)
         NSApp.activate(ignoringOtherApps: true)
     }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     private func buildUI() {
         guard let content = window?.contentView else { return }
-        let title = NSTextField(labelWithString: "设置触发\(purpose)的快捷键")
-        title.font = .systemFont(ofSize: 16, weight: .semibold)
-        let hint = NSTextField(labelWithString: "点击下方按钮，再按下新的组合键。")
-        hint.textColor = .secondaryLabelColor
-        message.font = .systemFont(ofSize: 12)
-        message.textColor = .secondaryLabelColor
-        let actions = NSStackView()
-        actions.spacing = 8
-        let reset = NSButton(title: "恢复默认", target: self, action: #selector(resetShortcut))
-        reset.bezelStyle = .rounded
-        actions.addArrangedSubview(reset)
-        actions.addArrangedSubview(NSView())
+        let heading = NSTextField(labelWithString: "键盘快捷键")
+        heading.font = .systemFont(ofSize: 18, weight: .semibold)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .bezelBorder
         let cancel = NSButton(title: "取消", target: self, action: #selector(cancelSettings))
-        cancel.bezelStyle = .rounded; cancel.keyEquivalent = "\u{1b}"
-        actions.addArrangedSubview(cancel)
-        let save = NSButton(title: "保存", target: self, action: #selector(applyShortcut))
-        save.bezelStyle = .rounded; save.keyEquivalent = "\r"
-        actions.addArrangedSubview(save)
-        let stack = NSStackView(views: [title, hint, recorder, message, actions])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
+        cancel.keyEquivalent = "\u{1b}"
+        let save = NSButton(title: "保存", target: self, action: #selector(saveSettings))
+        save.keyEquivalent = "\r"
+        let footer = NSStackView(views: [NSView(), cancel, save])
+        footer.spacing = 8
+        message.font = .systemFont(ofSize: 12)
+        showMessage(hint)
+        for view in [heading, scroll, message, footer] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+                view.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20)
+            ])
+        }
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
-            recorder.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            recorder.heightAnchor.constraint(equalToConstant: 40),
-            message.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            actions.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            heading.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
+            scroll.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 12),
+            message.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 10),
+            message.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            footer.topAnchor.constraint(equalTo: message.bottomAnchor, constant: 8),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14)
         ])
         content.layoutSubtreeIfNeeded()
+
+        let width = scroll.contentSize.width
+        let list = ShortcutListView(frame: CGRect(x: 0, y: 0, width: width, height: 0))
+        var y: CGFloat = 6
+        var lastGroup: String?
+        for (index, action) in actions.enumerated() {
+            if action.group != lastGroup {
+                let group = NSTextField(labelWithString: action.group)
+                group.font = .systemFont(ofSize: 13, weight: .semibold)
+                group.textColor = .secondaryLabelColor
+                group.frame = CGRect(x: 14, y: y + 8, width: width - 28, height: 18)
+                group.autoresizingMask = [.width]
+                list.addSubview(group)
+                y += 32
+                lastGroup = action.group
+            }
+            let row = makeRow(action, index: index)
+            row.frame = CGRect(x: 14, y: y, width: width - 28, height: 32)
+            row.autoresizingMask = [.width]
+            list.addSubview(row)
+            y += 32
+        }
+        list.setFrameSize(CGSize(width: width, height: y + 8))
+        list.autoresizingMask = [.width]
+        scroll.documentView = list
     }
-    @objc private func resetShortcut() {
-        recorder.setShortcut(defaultShortcut)
-        message.stringValue = "已选择默认快捷键，点击保存后生效。"
-        message.textColor = .secondaryLabelColor
+
+    private func makeRow(_ action: ShortcutAction, index: Int) -> NSStackView {
+        let label = NSTextField(labelWithString: action.title)
+        label.widthAnchor.constraint(equalToConstant: 138).isActive = true
+        let record = NSButton(title: "", target: self, action: #selector(recordPressed(_:)))
+        record.setAccessibilityLabel("\(action.title)快捷键")
+        record.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        let clear = NSButton(title: "清除", target: self, action: #selector(clearPressed(_:)))
+        clear.setAccessibilityLabel("清除\(action.title)快捷键")
+        let reset = NSButton(title: "恢复默认", target: self, action: #selector(resetPressed(_:)))
+        reset.setAccessibilityLabel("恢复\(action.title)默认快捷键")
+        for button in [record, clear, reset] {
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.tag = index
+            button.bezelStyle = .rounded
+        }
+        controls[action] = Controls(record: record, clear: clear, reset: reset)
+        refresh(action)
+        let row = NSStackView(views: [label, record, clear, reset])
+        row.distribution = .fill
+        row.spacing = 8
+        return row
     }
+
+    private func refresh(_ action: ShortcutAction) {
+        guard let buttons = controls[action] else { return }
+        let value = draft[action]
+        buttons.record.title = value?.display ?? "未设置"
+        buttons.record.setAccessibilityValue(buttons.record.title)
+        buttons.clear.isEnabled = value != nil
+        buttons.reset.isEnabled = value != action.defaultShortcut
+    }
+
+    private func showMessage(_ text: String, error: Bool = false) {
+        message.stringValue = text
+        message.textColor = error ? .systemRed : .secondaryLabelColor
+    }
+
+    @objc private func recordPressed(_ sender: NSButton) {
+        let action = actions[sender.tag]
+        if recording == action { finishRecording(); return }
+        if let previous = recording { refresh(previous) }
+        let wasIdle = recording == nil
+        recording = action
+        if wasIdle { onRecordingChange?(true) }
+        sender.title = "请按键"
+        window?.makeFirstResponder(sender)
+        showMessage("正在录入「\(action.title)」的快捷键，按 Esc 可取消。")
+    }
+
+    private func finishRecording() {
+        guard let action = recording else { return }
+        recording = nil
+        refresh(action)
+        showMessage(hint)
+        onRecordingChange?(false)
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        guard let action = recording else { return false }
+        if event.type == .flagsChanged {
+            let symbols = CaptureShortcut.modifierSymbols(event.modifierFlags)
+            controls[action]?.record.title = symbols.isEmpty ? "请按键" : symbols
+            return false
+        }
+        if event.keyCode == kVK_Escape {
+            finishRecording()
+        } else if let value = CaptureShortcut(event: event, allowsPlainKey: action.allowsPlainKey) {
+            draft[action] = value
+            finishRecording()
+            showConflictIfNeeded()
+        } else {
+            let guidance = action.allowsPlainKey ? "可使用单个字母、数字或组合键。" : "请使用含 ⌘、⌥ 或 ⌃ 的组合键，或 F1–F20。"
+            showMessage(guidance, error: true)
+        }
+        return true
+    }
+
+    @objc private func clearPressed(_ sender: NSButton) { set(nil, for: actions[sender.tag]) }
+
+    @objc private func resetPressed(_ sender: NSButton) {
+        let action = actions[sender.tag]
+        set(action.defaultShortcut, for: action)
+    }
+
+    private func set(_ value: CaptureShortcut?, for action: ShortcutAction) {
+        finishRecording()
+        draft[action] = value
+        refresh(action)
+        showConflictIfNeeded()
+    }
+
+    private func showConflictIfNeeded() {
+        if let error = draft.conflictMessage() { showMessage(error, error: true) }
+        else { showMessage(hint) }
+    }
+
     @objc private func cancelSettings() { close() }
-    @objc private func applyShortcut() {
-        guard !recorder.isRecording else {
-            message.stringValue = "请先按下完整组合键，或按 Esc 取消录入。"
-            message.textColor = .systemRed
+
+    @objc private func saveSettings() {
+        guard recording == nil else {
+            showMessage("请先按下快捷键，或按 Esc 取消录入。", error: true)
             return
         }
         guard let onApply else { return }
-        if let error = onApply(recorder.shortcut) {
-            message.stringValue = error; message.textColor = .systemRed
-        } else { close() }
-    }
-    private func removeMonitor() {
-        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
-        eventMonitor = nil
-    }
-    func windowWillClose(_ notification: Notification) { removeMonitor(); onClose?() }
-    deinit { removeMonitor() }
-}
-
-final class ShortcutRecorder: NSButton {
-    private(set) var shortcut: CaptureShortcut
-    private(set) var isRecording = false
-    var onMessage: ((String, Bool) -> Void)?
-    override var acceptsFirstResponder: Bool { true }
-    init(shortcut: CaptureShortcut) {
-        self.shortcut = shortcut
-        super.init(frame: .zero)
-        bezelStyle = .rounded
-        font = .systemFont(ofSize: 18, weight: .medium)
-        target = self; action = #selector(beginRecording)
-        setShortcut(shortcut)
-        setAccessibilityLabel("截图快捷键，点击后按下新的组合键")
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func setShortcut(_ value: CaptureShortcut) {
-        shortcut = value; isRecording = false
-        title = "\(value.display)  ·  点击修改"
-        setAccessibilityValue(value.display)
-    }
-    @objc func beginRecording() {
-        isRecording = true; title = "请按下快捷键…"
-        window?.makeFirstResponder(self)
-        onMessage?("按 Esc 可取消本次录入。", false)
-    }
-    func updateModifiers(_ flags: NSEvent.ModifierFlags) {
-        let symbols = CaptureShortcut.modifierSymbols(flags)
-        title = symbols.isEmpty ? "请按下快捷键…" : symbols + "…"
-    }
-    func record(_ event: NSEvent) {
-        if event.keyCode == 53 {
-            setShortcut(shortcut)
-            onMessage?("已取消录入，快捷键保持原值。", false)
-        } else if let value = CaptureShortcut(event: event) {
-            setShortcut(value)
-            onMessage?("点击保存后生效。", false)
+        if let error = draft.conflictMessage() ?? onApply(draft) {
+            showMessage(error, error: true)
         } else {
-            onMessage?("请使用包含 ⌘、⌥ 或 ⌃ 的组合键，或 F1–F20。", true)
+            close()
         }
     }
-    override func keyDown(with event: NSEvent) {
-        if isRecording { record(event) } else { super.keyDown(with: event) }
+
+    func windowDidResignKey(_ notification: Notification) { finishRecording() }
+
+    func windowWillClose(_ notification: Notification) {
+        finishRecording()
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+        eventMonitor = nil
+        onClose?()
     }
 }
 
 private final class ShortcutSettingsWindow: NSWindow {
-    weak var recorder: ShortcutRecorder?
+    var handleRecording: ((NSEvent) -> Bool)?
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if let recorder, recorder.isRecording { recorder.record(event); return true }
+        if handleRecording?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
+}
+
+private final class ShortcutListView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 private final class ShortcutSettingsBackgroundView: NSView {

@@ -37,7 +37,7 @@ final class HistoryWindowController: NSWindowController, NSTableViewDataSource, 
         guard let content = window?.contentView else { return }
         recording.target = self; recording.action = #selector(toggleRecording)
         recording.toolTip = "关闭后停止记录，已有历史可通过清空按钮删除"
-        let clear = button("清空历史…", action: #selector(clearHistory))
+        let clear = button("清空历史", action: #selector(clearHistory))
         let header = NSStackView(views: [recording, NSView(), clear]); header.spacing = 12
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("capture"))
         column.width = 238; table.addTableColumn(column)
@@ -53,9 +53,8 @@ final class HistoryWindowController: NSWindowController, NSTableViewDataSource, 
         preview.setAccessibilityLabel("所选截图预览")
         status.textColor = .secondaryLabelColor; status.font = .systemFont(ofSize: 12)
         let open = button("继续标注", action: #selector(openSelected))
-        let save = button("保存 PNG…", action: #selector(saveSelected))
+        let save = button("保存 PNG", action: #selector(saveSelected))
         let copy = button("复制图片", action: #selector(copySelected))
-        copy.keyEquivalent = "c"; copy.keyEquivalentModifierMask = .command
         actions = [open, save, copy]
         let footer = NSStackView(views: [NSView(), open, save, copy]); footer.spacing = 8
         for view in [header, list, preview, status, footer] {

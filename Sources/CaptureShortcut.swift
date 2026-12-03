@@ -20,15 +20,21 @@ struct CaptureShortcut: Equatable {
         kVK_UpArrow: (String(UnicodeScalar(NSUpArrowFunctionKey)!), "↑"),
         kVK_DownArrow: (String(UnicodeScalar(NSDownArrowFunctionKey)!), "↓")
     ]
-    var isValid: Bool {
+    var isValid: Bool { isValid(allowsPlainKey: false) }
+
+    func isValid(allowsPlainKey: Bool) -> Bool {
         guard keyCode <= 127, keyCode != UInt32(kVK_Escape), keyEquivalent.count == 1,
               modifiers.subtracting(Self.modifierMask).isEmpty else { return false }
-        return !modifiers.intersection([.command, .control, .option]).isEmpty || Self.functionCodes.contains(Int(keyCode))
+        if !modifiers.intersection([.command, .control, .option]).isEmpty || Self.functionCodes.contains(Int(keyCode)) {
+            return true
+        }
+        return allowsPlainKey && (keyEquivalent.allSatisfy { $0.isLetter || $0.isNumber } ||
+                                  keyCode == UInt32(kVK_Delete) || keyCode == UInt32(kVK_ForwardDelete))
     }
     init(keyCode: UInt32, modifiers: NSEvent.ModifierFlags, keyEquivalent: String) {
         self.keyCode = keyCode; self.modifiers = modifiers; self.keyEquivalent = keyEquivalent
     }
-    init?(event: NSEvent) {
+    init?(event: NSEvent, allowsPlainKey: Bool = false) {
         let code = Int(event.keyCode)
         let key: String
         if let index = Self.functionCodes.firstIndex(of: code) {
@@ -40,7 +46,13 @@ struct CaptureShortcut: Equatable {
             key = characters.lowercased()
         } else { return nil }
         self.init(keyCode: UInt32(event.keyCode), modifiers: event.modifierFlags.intersection(Self.modifierMask), keyEquivalent: key)
-        guard isValid else { return nil }
+        guard isValid(allowsPlainKey: allowsPlainKey) else { return nil }
+    }
+    func matches(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection(Self.modifierMask) == modifiers,
+              let pressed = CaptureShortcut(event: event, allowsPlainKey: true) else { return false }
+        return keyEquivalent == pressed.keyEquivalent
     }
     var display: String {
         let key: String
@@ -62,20 +74,26 @@ struct CaptureShortcut: Equatable {
     }
     static func load(from defaults: UserDefaults = .standard, key storageKey: String = storageKey,
                      fallback: CaptureShortcut = .defaultValue) -> CaptureShortcut {
-        guard let stored = defaults.dictionary(forKey: storageKey), let code = stored["keyCode"] as? Int,
-              (0...127).contains(code), let flags = stored["modifiers"] as? UInt,
-              let key = stored["keyEquivalent"] as? String else { return fallback }
-        let shortcut = CaptureShortcut(keyCode: UInt32(code), modifiers: NSEvent.ModifierFlags(rawValue: flags), keyEquivalent: key)
-        return shortcut.isValid ? shortcut : fallback
+        guard let stored = defaults.dictionary(forKey: storageKey) else { return fallback }
+        return CaptureShortcut(stored: stored, allowsPlainKey: false) ?? fallback
+    }
+    init?(stored: [String: Any], allowsPlainKey: Bool) {
+        guard let code = stored["keyCode"] as? Int, (0...127).contains(code),
+              let flags = stored["modifiers"] as? UInt, let key = stored["keyEquivalent"] as? String else { return nil }
+        self.init(keyCode: UInt32(code), modifiers: NSEvent.ModifierFlags(rawValue: flags), keyEquivalent: key)
+        guard isValid(allowsPlainKey: allowsPlainKey) else { return nil }
+    }
+    var stored: [String: Any] {
+        ["keyCode": Int(keyCode), "modifiers": modifiers.rawValue, "keyEquivalent": keyEquivalent]
     }
     func save(to defaults: UserDefaults = .standard, key: String = storageKey) {
-        defaults.set(["keyCode": Int(keyCode), "modifiers": modifiers.rawValue, "keyEquivalent": keyEquivalent], forKey: key)
+        defaults.set(stored, forKey: key)
     }
-    func conflictingMenuTitle(in menu: NSMenu?) -> String? {
+    func conflictingMenuTitle(in menu: NSMenu?, excluding managedItems: Set<NSMenuItem> = []) -> String? {
         for item in menu?.items ?? [] {
-            if item.keyEquivalent.lowercased() == keyEquivalent,
+            if !managedItems.contains(item), item.keyEquivalent.lowercased() == keyEquivalent,
                item.keyEquivalentModifierMask.intersection(Self.modifierMask) == modifiers { return item.title }
-            if let title = conflictingMenuTitle(in: item.submenu) { return title }
+            if let title = conflictingMenuTitle(in: item.submenu, excluding: managedItems) { return title }
         }
         return nil
     }
