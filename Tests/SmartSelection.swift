@@ -72,19 +72,9 @@ extension Tests {
         view.mouseUp(with: event(.leftMouseUp, 210, 220, in: view))
         expect(selections.last == CGRect(x: 195, y: 195, width: 5, height: 5), "拖动出屏幕仍裁剪到屏幕边界")
 
-        let pending = SelectionView(size: view.bounds.size, windowFrames: local)
-        window.contentView = pending
-        var delivered: CGRect?
-        pending.onSelect = { delivered = $0 }
-        pending.mouseDown(with: event(.leftMouseDown, 60, 60, in: pending))
-        pending.mouseUp(with: event(.leftMouseUp, 60, 60, in: pending))
-        pending.mouseMoved(with: event(.mouseMoved, 20, 20, in: pending))
-        expect(delivered == nil && pending.selection == front, "截图尚未就绪时锁定已点击的窗口，不随悬停改变")
-        pending.updateSnapshot(base)
-        expect(delivered == front, "截图就绪后交付此前点击的窗口范围")
         var cancelled = false
-        pending.onCancel = { cancelled = true }
-        pending.rightMouseDown(with: event(.rightMouseDown, 60, 60, in: pending))
+        view.onCancel = { cancelled = true }
+        view.rightMouseDown(with: event(.rightMouseDown, 60, 60, in: view))
         expect(cancelled, "智能选区保留右键取消")
 
         let previewSize = CGSize(width: 600, height: 400)

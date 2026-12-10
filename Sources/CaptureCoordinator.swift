@@ -11,8 +11,6 @@ final class CaptureCoordinator {
     private let windowFrames: @MainActor () -> [CGRect]
     private var session: UUID?
     private var captureTask: Task<Void, Never>?
-    private var snapshots: [CGDirectDisplayID: CGImage] = [:]
-    private var windows: [CGDirectDisplayID: NSWindow] = [:]
     var onCapture: ((CGImage, CGSize, CaptureEditingContext) -> Void)?
     var onError: ((String) -> Void)?
     init(source: CaptureImageSource? = nil,
@@ -24,6 +22,7 @@ final class CaptureCoordinator {
         self.windowFrames = windowFrames ?? WindowSelection.current
     }
     func prepare() { if hasAccess() { source.prepare() } }
+    /// 先冻结所有显示器的画面，再让选区窗口接管输入，避免外部菜单提前关闭。
     func start() {
         guard !busy else { return }
         guard hasAccess() else {
@@ -36,17 +35,20 @@ final class CaptureCoordinator {
         busy = true
         previousApp = NSWorkspace.shared.frontmostApplication
         let id = UUID(); session = id
-        present(targets, session: id)
+        let candidates = windowFrames()
         captureTask = Task { [weak self] in
             guard let self else { return }
             do {
-                try await source.capture(targets) { [weak self] target, image in
-                    guard let self, self.session == id, let window = self.windows[target.id],
-                          let view = window.contentView as? SelectionView else { return }
-                    self.snapshots[target.id] = image
-                    window.isOpaque = true; window.backgroundColor = .black
-                    view.updateSnapshot(image)
+                let snapshots = try await source.capture(targets)
+                guard self.session == id, !Task.isCancelled else { return }
+                let captured = targets.compactMap { display in snapshots[display.id].map { (display: display, image: $0) } }
+                guard captured.count == targets.count else {
+                    self.finish()
+                    self.onError?("截图失败：未能获取所有显示器的画面，请重试。")
+                    return
                 }
+                self.captureTask = nil
+                self.present(captured, candidates: candidates, session: id)
             } catch {
                 guard self.session == id, !Task.isCancelled else { return }
                 self.finish()
@@ -54,52 +56,51 @@ final class CaptureCoordinator {
             }
         }
     }
-    private func present(_ targets: [CaptureDisplay], session id: UUID) {
-        let candidates = windowFrames()
-        let keyDisplay = targets.first { $0.frame.contains(NSEvent.mouseLocation) } ?? targets.first
-        for target in targets {
+    private func present(_ captured: [(display: CaptureDisplay, image: CGImage)], candidates: [CGRect], session id: UUID) {
+        let pointer = NSEvent.mouseLocation
+        let keyDisplay = captured.first { $0.display.frame.contains(pointer) } ?? captured.first
+        for (target, image) in captured {
             let window = SelectionWindow(contentRect: target.frame, styleMask: [.borderless, .nonactivatingPanel],
                                          backing: .buffered, defer: false)
             window.animationBehavior = .none
             window.level = .screenSaver
-            window.isOpaque = false; window.backgroundColor = .clear
+            window.isOpaque = true; window.backgroundColor = .black
             window.hidesOnDeactivate = false
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.isReleasedWhenClosed = false
             window.acceptsMouseMovedEvents = true
-            let view = SelectionView(size: target.frame.size, pixelSize: target.pixelSize,
+            let view = SelectionView(image: image, size: target.frame.size,
                                      windowFrames: WindowSelection.localFrames(candidates, display: target.frame))
             view.onCancel = { [weak self] in self?.cancel() }
             view.onSelect = { [weak self, weak window] rect in
-                guard let self, self.session == id, let window, let image = self.snapshots[target.id],
-                      let onCapture = self.onCapture else { return }
+                guard let self, self.session == id, let window, let onCapture = self.onCapture else { return }
                 let pixels = Geometry.cropRect(selection: rect, screenSize: target.frame.size,
                                                imageSize: CGSize(width: image.width, height: image.height))
                 guard pixels.width >= 2, pixels.height >= 2, let cropped = image.cropping(to: pixels) else { return }
                 self.session = nil
-                self.captureTask?.cancel(); self.captureTask = nil
                 self.overlays.removeAll { $0 === window }
                 for overlay in self.overlays { overlay.orderOut(nil); overlay.close() }
-                self.overlays.removeAll(); self.windows.removeAll(); self.snapshots.removeAll()
+                self.overlays.removeAll()
                 onCapture(cropped, rect.size, CaptureEditingContext(window: window, snapshot: image, selection: rect))
             }
             window.contentView = view
-            overlays.append(window); windows[target.id] = window
+            overlays.append(window)
             window.orderFrontRegardless()
             view.updateHoverFromMouseLocation()
-            if target.id == keyDisplay?.id { window.makeKey(); window.makeFirstResponder(view) }
+            if target.id == keyDisplay?.display.id { window.makeKey(); window.makeFirstResponder(view) }
         }
     }
     func cancel() {
+        let app = previousApp
         finish()
-        previousApp?.activate(options: [])
-        previousApp = nil
+        app?.activate(options: [])
     }
     private func finish() {
         session = nil
         captureTask?.cancel(); captureTask = nil
         for window in overlays { window.orderOut(nil); window.close() }
-        overlays.removeAll(); windows.removeAll(); snapshots.removeAll()
+        overlays.removeAll()
+        previousApp = nil
         busy = false
     }
 }

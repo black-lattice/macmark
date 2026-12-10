@@ -3,15 +3,14 @@ import AppKit
 @MainActor private final class DeferredCaptureSource: CaptureImageSource {
     struct Request {
         let displays: [CaptureDisplay]
-        let receive: (CaptureDisplay, CGImage) -> Void
-        let continuation: CheckedContinuation<Void, Error>
+        let continuation: CheckedContinuation<[CGDirectDisplayID: CGImage], Error>
     }
     var prepared = false
     var requests: [Request] = []
     func prepare() { prepared = true }
-    func capture(_ displays: [CaptureDisplay], receive: @escaping (CaptureDisplay, CGImage) -> Void) async throws {
+    func capture(_ displays: [CaptureDisplay]) async throws -> [CGDirectDisplayID: CGImage] {
         try await withCheckedThrowingContinuation { continuation in
-            requests.append(Request(displays: displays, receive: receive, continuation: continuation))
+            requests.append(Request(displays: displays, continuation: continuation))
         }
     }
 }
@@ -47,14 +46,21 @@ extension Tests {
         capture.prepare()
         expect(source.prepared, "启动阶段预备截图元数据")
         capture.start()
-        expect(capture.overlays.count == 2 && capture.overlays.allSatisfy(\.isVisible) && source.requests.isEmpty,
-               "不等待异步截图任务，触发时立即显示全部可操作选区")
-        expect(capture.overlays.contains(where: \.isKeyWindow), "准备阶段已有选区接收键盘取消操作")
         capture.start()
-        expect(capture.overlays.count == 2, "截图准备过程中重复触发不会创建重复选区")
-        expect(candidateReads == 1, "同一次截图只读取一次窗口信息")
         while source.requests.isEmpty { await Task.yield() }
+        expect(capture.busy && capture.overlays.isEmpty && delivered == nil,
+               "全部屏幕冻结前不显示选区或接管键盘，避免右键菜单提前收起")
+        expect(source.requests.count == 1 && source.requests[0].displays.map(\.id) == [left.id, right.id],
+               "重复触发只启动一次包含全部显示器的取像任务")
+        expect(candidateReads == 1, "同一次截图只读取一次窗口信息")
+        let rightImage = base.cropping(to: CGRect(x: 0, y: 0, width: 100, height: 100))!
+        let snapshots = [right.id: rightImage, left.id: base]
+        source.requests[0].continuation.resume(returning: snapshots)
+        while capture.overlays.isEmpty { await Task.yield() }
+        expect(capture.overlays.count == 2 && capture.overlays.allSatisfy(\.isVisible), "画面冻结后一起显示全部选区")
+        expect(capture.overlays.contains(where: \.isKeyWindow), "选区就绪后可接收键盘取消操作")
         let first = capture.overlays[0]
+        let secondary = capture.overlays[1]
         let view = first.contentView as! SelectionView
         func event(_ type: NSEvent.EventType, view: NSView, x: CGFloat, y: CGFloat) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: view.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
@@ -63,64 +69,46 @@ extension Tests {
         view.mouseDown(with: event(.leftMouseDown, view: view, x: 20, y: 20))
         view.mouseDragged(with: event(.leftMouseDragged, view: view, x: 100, y: 80))
         view.mouseUp(with: event(.leftMouseUp, view: view, x: 100, y: 80))
-        expect(delivered == nil && capture.busy, "画面未就绪时也能完成框选并保留操作")
-        let secondary = capture.overlays[1]
-        source.requests[0].receive(left, base)
-        expect(delivered?.selection == CGRect(x: 20, y: 20, width: 80, height: 60) && delivered?.window === first,
-               "当前屏幕画面就绪后立即沿用原窗口进入编辑")
+        expect(delivered?.selection == CGRect(x: 20, y: 20, width: 80, height: 60) && delivered?.window === first && delivered?.snapshot === base,
+               "按显示器关联冻结画面，拖动框选后沿用原窗口进入编辑")
         expect(!secondary.isVisible && capture.overlays.isEmpty && capture.busy,
-               "无需等待另一块屏幕，关闭其他选区并保持编辑会话")
+               "进入编辑时关闭其他显示器的选区并保持编辑会话")
         let expected = Geometry.cropRect(selection: delivered!.selection, screenSize: left.frame.size,
                                         imageSize: CGSize(width: base.width, height: base.height))
-        expect(cropped!.width == Int(expected.width) && cropped!.height == Int(expected.height), "提前框选仍按实际图像像素正确裁剪")
-        source.requests[0].receive(right, base)
-        expect(delivered?.window === first && capture.overlays.isEmpty, "进入编辑后的迟到屏幕结果不会重新显示选区")
-        source.requests[0].continuation.resume()
+        expect(cropped!.width == Int(expected.width) && cropped!.height == Int(expected.height), "拖动框选按冻结画面的实际像素裁剪")
         first.close(); capture.cancel()
         expect(!capture.busy, "结束编辑后可再次触发截图")
         delivered = nil
         capture.start()
         while source.requests.count < 2 { await Task.yield() }
-        let cancelled = capture.overlays
-        let cancelledView = cancelled[0].contentView as! SelectionView
-        cancelledView.rightMouseDown(with: event(.rightMouseDown, view: cancelledView, x: 20, y: 20))
-        expect(!capture.busy && cancelled.allSatisfy { !$0.isVisible }, "截图准备时右键可以立即取消")
+        capture.cancel()
+        expect(!capture.busy && capture.overlays.isEmpty, "关闭准备中的会话不会留下选区")
         capture.start()
         while source.requests.count < 3 { await Task.yield() }
-        let replacement = capture.overlays
-        source.requests[1].receive(left, base)
-        source.requests[1].continuation.resume(throwing: NSError(domain: "cancelled-old-capture", code: 1))
+        source.requests[1].continuation.resume(returning: snapshots)
         await Task.yield()
-        expect(errors.isEmpty && capture.overlays.first === replacement.first && capture.busy,
-               "旧截图任务的迟到画面和错误不会干扰新会话")
-        source.requests[2].receive(left, base)
-        let readyView = replacement[0].contentView as! SelectionView
-        readyView.mouseDown(with: event(.leftMouseDown, view: readyView, x: 30, y: 40))
-        readyView.mouseUp(with: event(.leftMouseUp, view: readyView, x: 130, y: 100))
-        expect(delivered?.selection == CGRect(x: 30, y: 40, width: 100, height: 60), "画面先就绪时保持原有框选交互")
-        source.requests[2].continuation.resume()
-        delivered?.window.close(); capture.cancel()
-        capture.start()
-        while source.requests.count < 4 { await Task.yield() }
+        expect(errors.isEmpty && capture.overlays.isEmpty && capture.busy,
+               "取消后迟到的画面不会抢先显示旧选区")
+        source.requests[2].continuation.resume(returning: snapshots)
+        while capture.overlays.isEmpty { await Task.yield() }
         let smartWindow = capture.overlays[0]
         let smartView = smartWindow.contentView as! SelectionView
         smartView.mouseDown(with: event(.leftMouseDown, view: smartView, x: 40, y: 40))
         smartView.mouseUp(with: event(.leftMouseUp, view: smartView, x: 40, y: 40))
-        source.requests[3].receive(left, base)
         expect(delivered?.selection == CGRect(x: 20, y: 20, width: 180, height: 100) && delivered?.window === smartWindow,
-               "多屏智能选区点击在截图就绪后沿用当前窗口进入标注")
+               "多屏智能选区点击沿用当前窗口进入标注")
         expect(cropped?.width == 90 && cropped?.height == 84, "智能窗口选区按实际截图比例裁剪像素")
-        source.requests[3].continuation.resume()
         smartWindow.close(); capture.cancel()
         capture.start()
-        while source.requests.count < 5 { await Task.yield() }
+        while source.requests.count < 4 { await Task.yield() }
+        source.requests[3].continuation.resume(returning: snapshots)
+        while capture.overlays.isEmpty { await Task.yield() }
         let escapeWindow = capture.overlays[0]
         let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                       windowNumber: escapeWindow.windowNumber, context: nil, characters: "\u{1b}",
                                       charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
         (escapeWindow.contentView as! SelectionView).keyDown(with: escape)
-        expect(!capture.busy && capture.overlays.isEmpty, "截图准备时 Escape 可以立即取消")
-        source.requests[4].continuation.resume()
+        expect(!capture.busy && capture.overlays.isEmpty, "选区显示后 Escape 可以立即取消")
         let failingSource = DeferredCaptureSource()
         let failing = CaptureCoordinator(source: failingSource, hasAccess: { true }, displays: { [right] })
         failing.onError = { errors.append($0) }

@@ -1,17 +1,15 @@
 import AppKit
 
 final class SelectionView: NSView {
-    private var snapshot: NSImage?
-    private var pixelSize: CGSize
+    private let snapshot: NSImage
+    private let pixelSize: CGSize
     private var start: CGPoint?
     private var end: CGPoint?
-    private var completedSelection: CGRect?
     private let windowFrames: [CGRect]
     private var hoveredWindow: CGRect?
     private var dragging = false
     private var mouseTracking: NSTrackingArea?
     var selection: CGRect? {
-        if let completedSelection { return completedSelection }
         if dragging, let start, let end { return Geometry.rect(from: start, to: end).intersection(bounds) }
         return hoveredWindow
     }
@@ -19,23 +17,14 @@ final class SelectionView: NSView {
     var onCancel: (() -> Void)?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-    init(image: CGImage? = nil, size: CGSize, pixelSize: CGSize? = nil, windowFrames: [CGRect] = []) {
+    init(image: CGImage, size: CGSize, windowFrames: [CGRect] = []) {
         self.windowFrames = windowFrames
-        snapshot = image.map { NSImage(cgImage: $0, size: size) }
-        self.pixelSize = image.map { CGSize(width: $0.width, height: $0.height) } ?? pixelSize ?? size
+        snapshot = NSImage(cgImage: image, size: size)
+        pixelSize = CGSize(width: image.width, height: image.height)
         super.init(frame: CGRect(origin: .zero, size: size))
         setAccessibilityLabel("截图选区，悬停选择窗口，单击进入标注，拖动自由框选，按 Escape 取消")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func updateSnapshot(_ image: CGImage) {
-        snapshot = NSImage(cgImage: image, size: bounds.size)
-        pixelSize = CGSize(width: image.width, height: image.height)
-        needsDisplay = true
-        if let selection = completedSelection {
-            completedSelection = nil
-            onSelect?(selection)
-        }
-    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
     override func updateTrackingAreas() {
@@ -50,7 +39,7 @@ final class SelectionView: NSView {
         updateHover(at: convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil))
     }
     private func updateHover(at point: CGPoint) {
-        guard start == nil, completedSelection == nil else { return }
+        guard start == nil else { return }
         let candidate = bounds.contains(point) ? windowFrames.first { $0.contains(point) } : nil
         guard candidate != hoveredWindow else { return }
         hoveredWindow = candidate
@@ -59,13 +48,12 @@ final class SelectionView: NSView {
     override func mouseMoved(with event: NSEvent) { updateHover(at: convert(event.locationInWindow, from: nil)) }
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseExited(with event: NSEvent) {
-        guard start == nil, completedSelection == nil else { return }
+        guard start == nil else { return }
         hoveredWindow = nil; needsDisplay = true
     }
     override func mouseDown(with event: NSEvent) {
         window?.makeKey()
         window?.makeFirstResponder(self)
-        completedSelection = nil
         let point = convert(event.locationInWindow, from: nil)
         updateHover(at: point)
         start = point
@@ -86,8 +74,7 @@ final class SelectionView: NSView {
         let rect = selection
         self.start = nil; end = nil; dragging = false
         if let rect, rect.width >= 2 && rect.height >= 2 {
-            completedSelection = rect
-            if snapshot != nil { onSelect?(rect) }
+            onSelect?(rect)
         } else {
             updateHover(at: convert(event.locationInWindow, from: nil))
         }
@@ -98,8 +85,7 @@ final class SelectionView: NSView {
         if event.keyCode == 53 { onCancel?() } else { super.keyDown(with: event) }
     }
     override func draw(_ dirtyRect: NSRect) {
-        if let snapshot { snapshot.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil) }
-        else { NSColor.clear.setFill(); dirtyRect.fill(using: .copy) }
+        snapshot.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
         let shade = NSBezierPath(rect: bounds)
         if let selection {
             shade.appendRect(selection)
@@ -112,7 +98,7 @@ final class SelectionView: NSView {
             NSColor.black.withAlphaComponent(0.28).setFill()
             shade.fill()
         }
-        if !dragging && completedSelection == nil {
+        if !dragging {
             drawLabel("单击选择窗口 · 拖动自由框选 · Esc 取消", at: CGPoint(x: max(20, bounds.midX - 155), y: 42))
         }
     }

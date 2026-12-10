@@ -17,7 +17,8 @@ struct CaptureDisplay: Sendable {
 
 @MainActor protocol CaptureImageSource {
     func prepare()
-    func capture(_ displays: [CaptureDisplay], receive: @escaping (CaptureDisplay, CGImage) -> Void) async throws
+    /// 所有显示器取像完成后才返回，避免选区窗口影响仍在进行的截图。
+    func capture(_ displays: [CaptureDisplay]) async throws -> [CGDirectDisplayID: CGImage]
 }
 
 @MainActor final class ScreenSnapshotSource: CaptureImageSource {
@@ -61,7 +62,7 @@ struct CaptureDisplay: Sendable {
             let value = try await task.value
             if current == generation {
                 preparing = nil
-                // Without an application entry, a later overlay cannot safely be excluded.
+                // 菜单栏应用无可共享窗口时可能不在列表中，避免后续打开窗口后仍使用旧过滤器。
                 if !value.ownApps.isEmpty { cached = value }
             }
             return value
@@ -76,20 +77,19 @@ struct CaptureDisplay: Sendable {
             return CGWindowID(window.windowNumber)
         })
     }
-    func capture(_ displays: [CaptureDisplay], receive: @escaping (CaptureDisplay, CGImage) -> Void) async throws {
+    func capture(_ displays: [CaptureDisplay]) async throws -> [CGDirectDisplayID: CGImage] {
         var available = try await content()
         let pinnedIDs = Self.pinnedWindowIDs()
-        if available.ownApps.isEmpty || !displays.allSatisfy({ target in available.displays.contains { $0.displayID == target.id } })
+        if !displays.allSatisfy({ target in available.displays.contains { $0.displayID == target.id } })
             || !pinnedIDs.isSubset(of: Set(available.windows.map(\.windowID))) {
             invalidate()
             available = try await content()
         }
         try Task.checkCancellation()
-        guard !available.ownApps.isEmpty else { throw CaptureFailure.applicationUnavailable }
         let apps = available.ownApps
         let visiblePinnedIDs = Self.pinnedWindowIDs()
         let pinnedWindows = available.windows.filter { visiblePinnedIDs.contains($0.windowID) }
-        try await withThrowingTaskGroup(of: (CaptureDisplay, CGImage).self) { group in
+        return try await withThrowingTaskGroup(of: (CGDirectDisplayID, CGImage).self) { group in
             for target in displays {
                 guard let display = available.displays.first(where: { $0.displayID == target.id }) else { throw CaptureFailure.noDisplay }
                 group.addTask {
@@ -99,20 +99,20 @@ struct CaptureDisplay: Sendable {
                     config.showsCursor = false; config.captureResolution = .best
                     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                     try Task.checkCancellation()
-                    return (target, image)
+                    return (target.id, image)
                 }
             }
-            for try await (target, image) in group {
+            var snapshots: [CGDirectDisplayID: CGImage] = [:]
+            for try await (id, image) in group {
                 try Task.checkCancellation()
-                receive(target, image)
+                snapshots[id] = image
             }
+            return snapshots
         }
     }
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
     private enum CaptureFailure: LocalizedError {
-        case noDisplay, applicationUnavailable
-        var errorDescription: String? {
-            self == .noDisplay ? "没有可截图的显示器" : "截图内容尚未就绪，请重试"
-        }
+        case noDisplay
+        var errorDescription: String? { "没有可截图的显示器" }
     }
 }
