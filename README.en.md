@@ -58,7 +58,9 @@ Press `⌘⇧O` and select a region. Recognized text is copied to the clipboard.
 
 ### Use pinned images and history
 
-Drag an empty part of a pinned image to move it. Its context menu provides copy, save, scale, and opacity controls. On devices supporting Live Text, select text directly; alternatively, use Copy All Text (复制全部文字). The menu bar provides Hide All / Restore All Pinned Images (隐藏全部贴图 / 恢复全部贴图).
+Drag an empty part of a pinned image to move it. Drag any edge or corner to resize it while keeping its proportions. You can also pinch on a trackpad or right-click to choose a zoom level. Choose `100%` to restore the initial size. Copying and saving always use the original resolution.
+
+Right-click to adjust opacity or choose Copy All Text (复制全部文字). On devices supporting Live Text, you can select text directly. The menu bar provides Hide All / Restore All Pinned Images (隐藏全部贴图 / 恢复全部贴图).
 
 Open Recent Screenshots (最近截图) from the menu bar to copy, save, or continue annotating an image. History stores flattened images: existing marks cannot be undone individually, but new annotations can be added.
 

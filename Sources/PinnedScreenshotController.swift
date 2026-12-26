@@ -14,6 +14,7 @@ final class PinnedScreenshotController: NSWindowController, NSWindowDelegate {
         panel.level = .floating
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
+        panel.acceptsMouseMovedEvents = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
@@ -50,7 +51,7 @@ final class PinnedScreenshotWindow: NSPanel {
         if event.type == .leftMouseDown, let view = contentView as? PinnedScreenshotView {
             let point = view.convert(event.locationInWindow, from: nil)
             // A nonactivating panel must receive keyboard focus before Live Text handles its first click.
-            if view.textOverlay.hasText(at: point) { makeKey() }
+            if view.resizeHandle(at: point) == nil && view.textOverlay.hasText(at: point) { makeKey() }
         }
         super.sendEvent(event)
     }
@@ -75,7 +76,7 @@ final class PinnedScreenshotView: NSView, ImageAnalysisOverlayViewDelegate, NSMe
     private(set) var recognizedText = ""
     private(set) var recognitionState = RecognitionState.recognizing
     var selectedText: String { textOverlay.selectedText }
-    private var dragOffset: CGPoint?
+    private var drag: (start: CGPoint, frame: CGRect, handle: PinnedResizeHandle?)?
     var onDestroy: (() -> Void)?
     override var isFlipped: Bool { true }
     init(image: CGImage, recognizer: PinnedTextRecognizing) {
@@ -95,7 +96,8 @@ final class PinnedScreenshotView: NSView, ImageAnalysisOverlayViewDelegate, NSMe
         textOverlay.frame = bounds
         textOverlay.autoresizingMask = [.width, .height]
         addSubview(textOverlay)
-        setAccessibilityLabel("锚定截图，选中文字后复制，拖动空白处移动，右键复制全部文字或销毁")
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .cursorUpdate, .mouseMoved], owner: self))
+        setAccessibilityLabel("锚定截图，拖动边缘或四角等比缩放，拖动空白处移动，选中文字后复制，右键复制全部文字或销毁")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -124,9 +126,13 @@ final class PinnedScreenshotView: NSView, ImageAnalysisOverlayViewDelegate, NSMe
         recognitionState = .stopped
         textOverlay.analysis = nil
     }
+    func resizeHandle(at point: CGPoint) -> PinnedResizeHandle? {
+        PinnedResizeHandle(at: point, in: bounds)
+    }
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
+        if resizeHandle(at: local) != nil { return self }
         // VisionKit's text probes use the displayed image's top-left coordinates.
         if textOverlay.hasInteractiveItem(at: local) {
             return textOverlay.hitTest(local) ?? textOverlay
@@ -138,20 +144,38 @@ final class PinnedScreenshotView: NSView, ImageAnalysisOverlayViewDelegate, NSMe
         needsDisplay = true
         window?.invalidateShadow()
     }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func cursorUpdate(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        if let drag { (drag.handle?.cursor ?? .closedHand).set(); return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(point) else { NSCursor.arrow.set(); return }
+        if let handle = resizeHandle(at: point) { handle.cursor.set() }
+        else if !textOverlay.hasInteractiveItem(at: point) { NSCursor.openHand.set() }
+    }
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) { super.mouseDown(with: event); return }
-        textOverlay.resetSelection()
-        dragOffset = event.locationInWindow
-        NSCursor.closedHand.set()
+        guard let window else { return }
+        let handle = resizeHandle(at: convert(event.locationInWindow, from: nil))
+        if handle == nil { textOverlay.resetSelection() }
+        drag = (window.convertPoint(toScreen: event.locationInWindow), window.frame, handle)
+        (handle?.cursor ?? .closedHand).set()
     }
     override func mouseDragged(with event: NSEvent) {
-        guard let window, let offset = dragOffset else { return }
+        guard let window, let drag else { return }
+        // The window origin can change on every event, so measure from mouse-down in screen coordinates.
         let point = window.convertPoint(toScreen: event.locationInWindow)
-        window.setFrameOrigin(CGPoint(x: point.x - offset.x, y: point.y - offset.y))
-        NSCursor.closedHand.set()
+        let delta = CGVector(dx: point.x - drag.start.x, dy: point.y - drag.start.y)
+        if let handle = drag.handle, let controller = window.windowController as? PinnedScreenshotController {
+            controller.resize(from: drag.frame, by: delta, handle: handle)
+        } else {
+            window.setFrameOrigin(CGPoint(x: drag.frame.minX + delta.dx, y: drag.frame.minY + delta.dy))
+        }
+        (drag.handle?.cursor ?? .closedHand).set()
     }
-    override func mouseUp(with event: NSEvent) { dragOffset = nil; NSCursor.openHand.set() }
+    override func mouseUp(with event: NSEvent) {
+        drag = nil
+        mouseMoved(with: event)
+    }
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu(title: "锚定截图")
         menu.autoenablesItems = false

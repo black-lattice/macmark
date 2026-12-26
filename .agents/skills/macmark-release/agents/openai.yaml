@@ -1,0 +1,3 @@
+interface:
+  display_name: "MacMark 开发与发布"
+  short_description: "验证 MacMark 改动，发布版本标签并确认 GitHub Actions 已触发"

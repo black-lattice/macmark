@@ -154,6 +154,12 @@ extension Tests {
             let end = text.index(start, offsetBy: 5)
             overlay.selectedRanges = [start..<end]
             await waitUntil { nativeView.selectedText == "Hello" }
+            dragPin(native.window!, from: CGPoint(x: 597, y: 3), by: CGVector(dx: -120, dy: 50))
+            nativeView.layoutSubtreeIfNeeded()
+            let scaledPoint = CGPoint(x: textPoint!.x * 0.8, y: textPoint!.y * 0.8)
+            expect(nativeView.bounds.size == CGSize(width: 480, height: 200)
+                   && overlay.hasText(at: scaledPoint) && nativeView.selectedText == "Hello",
+                   "拖动贴图缩放后，实况文本选区保留且文字命中位置随图更新")
             native.copySelectedText()
             expect(NSPasteboard.general.string(forType: .string) == "Hello", "系统选区只复制选中的文字")
             let commandC = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
@@ -170,8 +176,7 @@ extension Tests {
                 nativeView.cacheDisplay(in: nativeView.bounds, to: bitmap)
                 try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/pinned-text-preview.png"))
             }
-            nativeView.mouseDown(with: event(.leftMouseDown, at: CGPoint(x: 550, y: 200)))
-            nativeView.mouseUp(with: event(.leftMouseUp, at: CGPoint(x: 550, y: 200)))
+            dragPin(native.window!, from: CGPoint(x: 440, y: 40), by: CGVector(dx: 10, dy: 10))
             expect(!overlay.hasActiveTextSelection, "拖动空白区域时清除文字选择")
         }
     }

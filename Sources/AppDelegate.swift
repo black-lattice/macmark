@@ -264,7 +264,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         alert("""
         选择\(command(.capture))，悬停点击窗口或拖动框选区域。松开后可在选区旁的工具栏添加标注。按住 Shift 可画横线、竖线或正方形，按 Esc 或右键取消。
 
-        \(command(.copy))或\(command(.save))可完成截图，也可将截图锚定在屏幕上。\(command(.extractText))会将选区内的文字复制到剪贴板。贴图右键菜单可缩放、调整不透明度、复制和保存。
+        \(command(.copy))或\(command(.save))可完成截图。\(command(.extractText))会将选区内的文字复制到剪贴板。
+
+        选择「锚定截图」可将图片置顶。拖动空白处移动，拖动边缘或四角等比缩放。右键可选择缩放比例、调整不透明度、复制和保存。
 
         「最近截图」默认在本机保留最近 20 张已复制、保存或锚定的图片，可关闭记录或清空。首次截图需要屏幕录制权限。
 
